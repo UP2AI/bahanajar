@@ -1,0 +1,380 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+
+  --color-canvas: var(--c-canvas);
+  --color-surface: var(--c-surface);
+  --color-surface-2: var(--c-surface-2);
+  --color-ink: var(--c-ink);
+  --color-ink-soft: var(--c-ink-soft);
+  --color-muted: var(--c-muted);
+  --color-line: var(--c-line);
+  --color-line-strong: var(--c-line-strong);
+  --color-primary: var(--c-primary);
+  --color-primary-hover: var(--c-primary-hover);
+  --color-primary-soft: var(--c-primary-soft);
+  --color-on-primary: var(--c-on-primary);
+  --color-brass: var(--c-brass);
+  --color-brass-bright: var(--c-brass-bright);
+  --color-brass-soft: var(--c-brass-soft);
+  --color-ok: var(--c-ok);
+  --color-ok-soft: var(--c-ok-soft);
+  --color-warn: var(--c-warn);
+  --color-warn-soft: var(--c-warn-soft);
+  --color-danger: var(--c-danger);
+  --color-danger-soft: var(--c-danger-soft);
+  --color-info: var(--c-info);
+  --color-info-soft: var(--c-info-soft);
+  --color-focus: var(--c-focus);
+  --color-sidebar: var(--c-sidebar);
+  --color-sidebar-2: var(--c-sidebar-2);
+  --color-sidebar-ink: var(--c-sidebar-ink);
+  --color-sidebar-muted: var(--c-sidebar-muted);
+  --color-sidebar-line: var(--c-sidebar-line);
+  --color-sidebar-active: var(--c-sidebar-active);
+  --color-sidebar-accent: var(--c-sidebar-accent);
+
+  --shadow-card: var(--shadow-card-val);
+  --shadow-float: var(--shadow-float-val);
+}
+
+/*
+ * Palet biru (senada ilustrasi halaman masuk): primer #0b5cd6, kartu putih.
+ * Warna status sukses (ok) juga biru azure agar tidak ada aksen hijau tersisa di UI.
+ */
+:root {
+  color-scheme: light;
+  --c-canvas: #f2f5f8;
+  --c-surface: #ffffff;
+  --c-surface-2: #f2f4f6;
+  --c-ink: #102231;
+  --c-ink-soft: #3a4c5c;
+  --c-muted: #5b6f80;
+  --c-line: #dbe4ec;
+  --c-line-strong: #b6c5d2;
+  --c-primary: #0b5cd6;
+  --c-primary-hover: #0949ad;
+  --c-primary-soft: #e6f1ff;
+  --c-on-primary: #ffffff;
+  --c-brass: #7a4a00;
+  --c-brass-bright: #c08a2e;
+  --c-brass-soft: #ffeeda;
+  --c-ok: #0a66b4;
+  --c-ok-soft: #dff1ff;
+  --c-warn: #8a4b08;
+  --c-warn-soft: #fdeed9;
+  --c-danger: #a3271f;
+  --c-danger-soft: #ffdad6;
+  --c-info: #1d5c7a;
+  --c-info-soft: #dceef7;
+  --c-focus: #1f7ae8;
+  --c-sidebar: #ffffff;
+  --c-sidebar-2: #f7f9fb;
+  --c-sidebar-ink: #102231;
+  --c-sidebar-muted: #5b6f80;
+  --c-sidebar-line: #dbe4ec;
+  --c-sidebar-active: #dfeafe;
+  --c-sidebar-accent: #0b5cd6;
+  --shadow-card-val: 0 1px 2px rgb(12 44 96 / 0.05), 0 8px 20px -14px rgb(12 44 96 / 0.24);
+  --shadow-float-val: 0 26px 60px -22px rgb(4 20 48 / 0.45);
+}
+
+/*
+ * Tema gelap "abu-abu & hitam" mengikuti palet dark netral pada desain acuan
+ * (latar hitam, kartu abu gelap, garis abu) dengan aksen biru terang.
+ */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --c-canvas: #101414;
+  --c-surface: #181c1c;
+  --c-surface-2: #262b2a;
+  --c-ink: #e0e3e1;
+  --c-ink-soft: #bdc9c6;
+  --c-muted: #8b9795;
+  --c-line: #2b3433;
+  --c-line-strong: #3e4947;
+  --c-primary: #6cb6ff;
+  --c-primary-hover: #93c9ff;
+  --c-primary-soft: #132b49;
+  --c-on-primary: #002a5c;
+  --c-brass: #e7bb80;
+  --c-brass-bright: #f0c992;
+  --c-brass-soft: #352a19;
+  --c-ok: #62b8f5;
+  --c-ok-soft: #102a42;
+  --c-warn: #efb777;
+  --c-warn-soft: #372a18;
+  --c-danger: #ffb4ab;
+  --c-danger-soft: #45201d;
+  --c-info: #9cc9e6;
+  --c-info-soft: #1a2e3a;
+  --c-focus: #6cb6ff;
+  --c-sidebar: #0b0f0e;
+  --c-sidebar-2: #151a19;
+  --c-sidebar-ink: #e0e3e1;
+  --c-sidebar-muted: #93a09d;
+  --c-sidebar-line: #242c2b;
+  --c-sidebar-active: #1a2a42;
+  --c-sidebar-accent: #6cb6ff;
+  --shadow-card-val: 0 1px 2px rgb(0 0 0 / 0.5), 0 10px 24px -16px rgb(0 0 0 / 0.8);
+  --shadow-float-val: 0 26px 60px -22px rgb(0 0 0 / 0.75);
+}
+
+/* Ikon Material Symbols (font variabel dari Google Fonts). */
+.material-symbols-outlined {
+  font-family: "Material Symbols Outlined";
+  font-weight: normal;
+  font-style: normal;
+  line-height: 1;
+  letter-spacing: normal;
+  text-transform: none;
+  display: inline-block;
+  white-space: nowrap;
+  word-wrap: normal;
+  direction: ltr;
+  -webkit-font-feature-settings: "liga";
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "liga";
+  font-variation-settings:
+    "FILL" 0,
+    "wght" 400,
+    "GRAD" 0,
+    "opsz" 24;
+  user-select: none;
+}
+
+/* Nama ligatur dirender lewat pseudo-element agar tidak ikut terbaca sebagai teks. */
+.material-symbols-outlined::before {
+  content: attr(data-icon);
+}
+
+@layer base {
+  *,
+  ::before,
+  ::after {
+    border-color: var(--c-line);
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: var(--c-canvas);
+    color: var(--c-ink);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--c-brass-bright) 32%, transparent);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--c-focus);
+    outline-offset: 2px;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--c-line-strong);
+    border: 3px solid transparent;
+    border-radius: 999px;
+    background-clip: content-box;
+  }
+}
+
+@layer utilities {
+  .tabular {
+    font-variant-numeric: tabular-nums lining-nums;
+  }
+
+  .thin-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--c-line-strong) transparent;
+  }
+
+  .text-balance {
+    text-wrap: balance;
+  }
+
+  .text-pretty {
+    text-wrap: pretty;
+  }
+
+  /* Masker blur lembut di tepi atas/bawah ilustrasi halaman masuk. */
+  .edge-blur-top {
+    -webkit-backdrop-filter: blur(20px);
+    backdrop-filter: blur(20px);
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      rgba(0, 0, 0, 1) 0%,
+      rgba(0, 0, 0, 0.7) 45%,
+      rgba(0, 0, 0, 0) 100%
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      rgba(0, 0, 0, 1) 0%,
+      rgba(0, 0, 0, 0.7) 45%,
+      rgba(0, 0, 0, 0) 100%
+    );
+  }
+
+  .edge-blur-bottom {
+    -webkit-backdrop-filter: blur(20px);
+    backdrop-filter: blur(20px);
+    -webkit-mask-image: linear-gradient(
+      to top,
+      rgba(0, 0, 0, 1) 0%,
+      rgba(0, 0, 0, 0.7) 45%,
+      rgba(0, 0, 0, 0) 100%
+    );
+    mask-image: linear-gradient(
+      to top,
+      rgba(0, 0, 0, 1) 0%,
+      rgba(0, 0, 0, 0.7) 45%,
+      rgba(0, 0, 0, 0) 100%
+    );
+  }
+
+  .paper-grain {
+    background-image:
+      radial-gradient(circle at 18% 12%, rgb(208 163 82 / 0.14), transparent 38%),
+      radial-gradient(circle at 86% 78%, rgb(108 182 255 / 0.14), transparent 42%);
+  }
+
+  .animate-fade {
+    animation: ba-fade 0.18s ease-out both;
+  }
+
+  .animate-slide-in {
+    animation: ba-slide-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .animate-pop {
+    animation: ba-pop 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .animate-toast {
+    animation: ba-toast 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .animate-rise {
+    animation: ba-rise 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .animate-shimmer {
+    background: linear-gradient(
+      90deg,
+      var(--c-surface-2) 25%,
+      color-mix(in srgb, var(--c-line) 70%, var(--c-surface)) 50%,
+      var(--c-surface-2) 75%
+    );
+    background-size: 200% 100%;
+    animation: ba-shimmer 1.4s linear infinite;
+  }
+}
+
+@keyframes ba-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ba-slide-in {
+  from {
+    transform: translateX(28px);
+    opacity: 0.4;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes ba-pop {
+  from {
+    transform: translateY(10px) scale(0.98);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes ba-toast {
+  from {
+    transform: translateY(12px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes ba-rise {
+  from {
+    transform: translateY(10px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes ba-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

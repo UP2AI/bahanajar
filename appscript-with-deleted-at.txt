@@ -1,0 +1,1266 @@
+/**
+ * Google Apps Script - Backend API
+ * Web Monitoring Penyusunan Bahan Ajar
+ * 
+ * SETUP:
+ * 1. Buat Google Sheet baru
+ * 2. Extensions → Apps Script
+ * 3. Copy-paste seluruh code ini
+ * 4. Deploy → New Deployment → Web App
+ *    - Execute as: Me
+ *    - Who has access: Anyone
+ * 5. Copy URL Web App, paste ke js/api.js
+ *
+ * CATATAN VERSI (kolom DELETED_AT):
+ * - Sheet "obselete" mendapat kolom tambahan DELETED_AT di ujung kanan yang
+ *   diisi otomatis (ISO 8601, UTC) setiap kali data dihapus.
+ * - restoreData menolak pemulihan bila ID sudah ada di sheet utama dan tidak
+ *   menyalin kolom DELETED_AT ke sheet utama.
+ * - Data arsip lama yang belum punya DELETED_AT tetap dapat dibaca dan dipulihkan.
+ *
+ * CATATAN VERSI (menu Administrasi - Daftar Checklist):
+ * - Sheet "Checklist" dibuat otomatis bila belum ada (11 kolom, lihat
+ *   CHECKLIST_HEADERS). Satu bahan ajar hanya boleh punya satu checklist.
+ * - Kolom NAMA_PENULIS, REVIEWER_KEILMUAN, EDITOR, dan EDITOR_TATA_LETAK
+ *   berisi JSON array nama orang (boleh lebih dari satu), mis. ["Nama A","Nama B"].
+ *   Daftar nama yang bisa dipilih di aplikasi berasal dari kolom TIM_PENYUSUN
+ *   pada data Bahan Ajar yang bersangkutan (tim bahan ajar itu sendiri).
+ * - Aksi baru: GET readChecklists; POST createChecklist, updateChecklist,
+ *   deleteChecklist. Payload HMAC mengikuti pola aksi lama:
+ *   aksi|timestamp|nonce[|id][|recordJSON].
+ *
+ * CATATAN VERSI (menu Administrasi - Daftar Honor & Referensi Honor):
+ * - Sheet "Honor" dibuat otomatis (8 kolom, lihat HONOR_HEADERS). Satu bahan
+ *   ajar boleh punya lebih dari satu dokumen daftar honor. Kolom ROWS berisi
+ *   JSON array objek penerima (id, nama, peran, jabatan, golongan, npwpNik,
+ *   jam, tarif, bank, noRekening). Kolom TANGGAL diformat teks '@' agar
+ *   Google Sheets tidak mengubah tanggal ISO (YYYY-MM-DD) menjadi Date.
+ * - Sheet "Referensi" (3 kolom, lihat REFERENCE_HEADERS) menyimpan satu baris
+ *   KUNCI = 'HONOR' dengan NILAI berisi JSON objek referensi honor (tarif per
+ *   peran dan nama/NIP pejabat penanda tangan) agar konsisten lintas perangkat.
+ * - Aksi baru: GET readHonors, readHonorReference; POST createHonor,
+ *   updateHonor, deleteHonor, saveHonorReference. Payload HMAC mengikuti pola
+ *   yang sama: aksi|timestamp|nonce[|id][|recordJSON].
+ */
+
+const SHEET_NAME = 'Data Bahan Ajar';
+
+const HEADERS = [
+  'ID', 'JUDUL', 'SIMILARITY', 'JENIS_BAHAN_AJAR', 'PROGRESS_PENULISAN',
+  'ND_KE_KEU', 'SUDAH_TERBIT', 'PERSENTASE_PENYELESAIAN',
+  'TIM_EKSTERNAL_BPPK', 'TOTAL_HONOR', 'PRODI', 'DAFTAR_SK',
+  'HISTORY', 'CATATAN', 'TIM_PENYUSUN', 'CREATED_AT', 'UPDATED_AT'
+];
+
+/**
+ * Kolom tambahan khusus sheet arsip "obselete"; tidak pernah ditulis ke sheet utama.
+ * Berisi waktu penghapusan dalam format ISO 8601 (UTC).
+ */
+const DELETED_AT_HEADER = 'DELETED_AT';
+
+/**
+ * Sheet & kolom untuk menu Administrasi - Daftar Checklist Kelengkapan.
+ * Kolom ITEMS berisi JSON object: { "A1": { status: "ada"|"tidak"|"", komentar: "..." }, ... }.
+ */
+const CHECKLIST_SHEET_NAME = 'Checklist';
+
+const CHECKLIST_HEADERS = [
+  'ID', 'ID_BAHAN_AJAR', 'MATA_KULIAH', 'JUDUL', 'NAMA_PENULIS',
+  'REVIEWER_KEILMUAN', 'EDITOR', 'EDITOR_TATA_LETAK', 'ITEMS',
+  'CREATED_AT', 'UPDATED_AT'
+];
+
+/**
+ * Sheet & kolom untuk menu Administrasi - Daftar Honor.
+ * Satu bahan ajar boleh memiliki lebih dari satu dokumen daftar honor.
+ * Kolom ROWS berisi JSON array objek baris penerima honor.
+ */
+const HONOR_SHEET_NAME = 'Honor';
+
+const HONOR_HEADERS = [
+  'ID', 'ID_BAHAN_AJAR', 'JUDUL', 'TANGGAL', 'URAIAN', 'ROWS',
+  'CREATED_AT', 'UPDATED_AT'
+];
+
+/**
+ * Sheet & kolom untuk Referensi Honor (satu baris KUNCI = 'HONOR').
+ * Kolom NILAI berisi JSON objek: tarif per peran + nama/NIP pejabat.
+ */
+const REFERENCE_SHEET_NAME = 'Referensi';
+
+const REFERENCE_HEADERS = ['KUNCI', 'NILAI', 'UPDATED_AT'];
+
+/**
+ * Get or create the data sheet with headers
+ */
+function getSheet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(SHEET_NAME);
+  
+  if (!sheet) {
+    sheet = ss.insertSheet(SHEET_NAME);
+    sheet.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]);
+    sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+  }
+  
+  return sheet;
+}
+
+/**
+ * Handle GET requests
+ */
+/**
+ * Handle GET requests (secured with HMAC signature)
+ */
+function doGet(e) {
+  try {
+    const action = e.parameter.action || 'readAll';
+    const timestamp = e.parameter.timestamp;
+    const nonce = e.parameter.nonce;
+    const signature = e.parameter.signature;
+
+    // Verify request signature
+    let payloadData = action + '|' + timestamp + '|' + nonce;
+    if (action === 'read') {
+      payloadData += '|' + e.parameter.id;
+    }
+    verifyRequest(signature, timestamp, nonce, payloadData);
+
+    let result;
+    
+    switch (action) {
+      case 'readAll':
+        result = readAllData();
+        break;
+      case 'read':
+        result = readData(e.parameter.id);
+        break;
+      case 'readObsolete':
+        result = readObsoleteData();
+        break;
+      case 'readChecklists':
+        result = readChecklistsData();
+        break;
+      case 'readHonors':
+        result = readHonorsData();
+        break;
+      case 'readHonorReference':
+        result = readHonorReference();
+        break;
+      default:
+        result = { success: false, error: 'Invalid action' };
+    }
+    
+    return createJsonResponse(result);
+  } catch (error) {
+    return createJsonResponse({ success: false, error: error.toString() });
+  }
+}
+
+/**
+ * Handle POST requests (Create, Update, Delete - secured with HMAC signature)
+ */
+function doPost(e) {
+  try {
+    const data = JSON.parse(e.postData.contents);
+    const action = data.action;
+    const timestamp = data.timestamp;
+    const nonce = data.nonce;
+    const signature = data.signature;
+
+    // Verify request signature
+    let payloadData = action + '|' + timestamp + '|' + nonce;
+    if (action === 'update' || action === 'delete' || action === 'restore' ||
+        action === 'updateChecklist' || action === 'deleteChecklist' ||
+        action === 'updateHonor' || action === 'deleteHonor') {
+      payloadData += '|' + data.id;
+    }
+    if (action === 'create' || action === 'update' ||
+        action === 'createChecklist' || action === 'updateChecklist' ||
+        action === 'createHonor' || action === 'updateHonor' ||
+        action === 'saveHonorReference') {
+      payloadData += '|' + JSON.stringify(data.record);
+    }
+    verifyRequest(signature, timestamp, nonce, payloadData);
+
+    let result;
+    
+    switch (action) {
+      case 'create':
+        result = createData(data.record);
+        break;
+      case 'update':
+        result = updateData(data.id, data.record);
+        break;
+      case 'delete':
+        result = deleteData(data.id);
+        break;
+      case 'restore':
+        result = restoreData(data.id);
+        break;
+      case 'createChecklist':
+        result = createChecklist(data.record);
+        break;
+      case 'updateChecklist':
+        result = updateChecklist(data.id, data.record);
+        break;
+      case 'deleteChecklist':
+        result = deleteChecklist(data.id);
+        break;
+      case 'createHonor':
+        result = createHonor(data.record);
+        break;
+      case 'updateHonor':
+        result = updateHonor(data.id, data.record);
+        break;
+      case 'deleteHonor':
+        result = deleteHonor(data.id);
+        break;
+      case 'saveHonorReference':
+        result = saveHonorReference(data.record);
+        break;
+      default:
+        result = { success: false, error: 'Invalid action: ' + action };
+    }
+    
+    return createJsonResponse(result);
+  } catch (error) {
+    return createJsonResponse({ success: false, error: error.toString() });
+  }
+}
+
+/**
+ * Verify HMAC-SHA256 signature, timestamp, and nonce
+ */
+function verifyRequest(signature, timestamp, nonce, payloadData) {
+  // 1. Get Signature Key from Script Properties
+  const secretKey = PropertiesService.getScriptProperties().getProperty('SIGNATURE_KEY');
+  if (!secretKey) {
+    throw new Error('SIGNATURE_KEY tidak terkonfigurasi di Script Properties.');
+  }
+
+  // 2. Verify Timestamp (max 60 seconds diff to prevent replay)
+  const now = new Date().getTime();
+  const reqTime = parseInt(timestamp);
+  if (isNaN(reqTime) || Math.abs(now - reqTime) > 60000) {
+    throw new Error('Sesi request kadaluwarsa (Timestamp tidak valid atau jam server tidak sinkron).');
+  }
+
+  // 3. Verify Nonce (prevent replay attacks)
+  const cache = CacheService.getScriptCache();
+  const cachedNonce = cache.get('nonce_' + nonce);
+  if (cachedNonce !== null) {
+    throw new Error('Request replay terdeteksi (Nonce sudah pernah digunakan).');
+  }
+  // Store nonce in cache for 2 minutes (longer than the 60s timestamp window)
+  cache.put('nonce_' + nonce, 'used', 120);
+
+  // 4. Verify Signature
+  const signatureBytes = Utilities.computeHmacSignature(
+    Utilities.MacAlgorithm.HMAC_SHA_256,
+    payloadData,
+    secretKey
+  );
+  
+  // Convert signature bytes to hex
+  const computedSignature = signatureBytes.map(function(byte) {
+    const hex = (byte & 0xFF).toString(16);
+    return hex.length === 1 ? '0' + hex : hex;
+  }).join('');
+
+  if (computedSignature !== signature) {
+    throw new Error('Tanda tangan digital (signature) tidak valid.');
+  }
+
+  return true;
+}
+
+/**
+ * Read all data from sheet
+ */
+function readAllData() {
+  const sheet = getSheet();
+  const lastRow = sheet.getLastRow();
+  
+  if (lastRow <= 1) {
+    return { success: true, data: [] };
+  }
+  
+  const dataRange = sheet.getRange(2, 1, lastRow - 1, HEADERS.length);
+  const values = dataRange.getValues();
+  
+  let needsUpdate = false;
+  const now = new Date().toISOString();
+  
+  for (let i = 0; i < values.length; i++) {
+    // Check if row has any data but missing ID
+    if (values[i].join('').trim() !== '' && !values[i][0]) {
+      values[i][0] = Utilities.getUuid();
+      if (!values[i][15]) values[i][15] = now; // CREATED_AT
+      if (!values[i][16]) values[i][16] = now; // UPDATED_AT
+      needsUpdate = true;
+    }
+  }
+  
+  // Write back to sheet if there were fixes
+  if (needsUpdate) {
+    dataRange.setValues(values);
+  }
+  
+  const records = values
+    .filter(row => row[0] !== '') // Filter completely empty rows
+    .map(row => rowToObject(row));
+  
+  return { success: true, data: records };
+}
+
+/**
+ * Read single record by ID
+ */
+function readData(id) {
+  const sheet = getSheet();
+  const rowIndex = findRowById(sheet, id);
+  
+  if (rowIndex === -1) {
+    return { success: false, error: 'Record not found' };
+  }
+  
+  const row = sheet.getRange(rowIndex, 1, 1, HEADERS.length).getValues()[0];
+  return { success: true, data: rowToObject(row) };
+}
+
+/**
+ * Create new record
+ */
+function createData(record) {
+  const sheet = getSheet();
+  const id = Utilities.getUuid();
+  const now = new Date().toISOString();
+  
+  // Calculate percentage
+  const percentage = calculatePercentage(record.PROGRESS_PENULISAN, record.ND_KE_KEU);
+  
+  const history = [{
+    date: now,
+    action: 'CREATE',
+    details: 'Bahan ajar ditambahkan'
+  }];
+  
+  const row = [
+    id,
+    record.JUDUL || '',
+    record.SIMILARITY || 0,
+    record.JENIS_BAHAN_AJAR || '',
+    record.PROGRESS_PENULISAN || '',
+    record.ND_KE_KEU || '',
+    record.SUDAH_TERBIT || '',
+    percentage,
+    record.TIM_EKSTERNAL_BPPK || '',
+    record.TOTAL_HONOR || 0,
+    record.PRODI || '',
+    JSON.stringify(record.DAFTAR_SK || []),
+    JSON.stringify(history),
+    record.CATATAN || '',
+    record.TIM_PENYUSUN || '',
+    now,
+    now
+  ];
+  
+  sheet.appendRow(row);
+  
+  return { success: true, data: rowToObject(row), message: 'Data berhasil ditambahkan' };
+}
+
+/* =====================================================================
+ * Riwayat perubahan detail
+ * Membandingkan setiap kolom bahan ajar sebelum & sesudah edit, lalu
+ * menuliskan baris perubahan "Kolom: nilai lama → nilai baru".
+ * ===================================================================== */
+
+function histText_(value) {
+  const text = value === null || value === undefined ? '' : String(value);
+  const cleaned = text.replace(/\r\n?/g, '\n').trim();
+  if (!cleaned) return '(kosong)';
+  return cleaned.replace(/\n+/g, ', ');
+}
+
+function histSameText_(a, b) {
+  const left = a === null || a === undefined ? '' : String(a);
+  const right = b === null || b === undefined ? '' : String(b);
+  return left.replace(/\r\n?/g, '\n').trim() === right.replace(/\r\n?/g, '\n').trim();
+}
+
+function histNumber_(value) {
+  const num = Number(value);
+  return isFinite(num) ? num : 0;
+}
+
+function histPercent_(value) {
+  const rounded = Math.round(histNumber_(value) * 100) / 100;
+  return String(rounded).replace('.', ',') + '%';
+}
+
+function histRupiah_(value) {
+  const num = Math.round(histNumber_(value));
+  const sign = num < 0 ? '-' : '';
+  let digits = String(Math.abs(num));
+  let grouped = '';
+  while (digits.length > 3) {
+    grouped = '.' + digits.slice(-3) + grouped;
+    digits = digits.slice(0, -3);
+  }
+  return sign + 'Rp ' + digits + grouped;
+}
+
+function histSkList_(list) {
+  let arr = [];
+  if (Array.isArray(list)) {
+    arr = list;
+  } else if (typeof list === 'string') {
+    try {
+      const parsed = JSON.parse(list);
+      if (Array.isArray(parsed)) arr = parsed;
+    } catch (e) {}
+  }
+  const out = [];
+  for (let i = 0; i < arr.length; i++) {
+    const sk = arr[i] || {};
+    const year = sk.year === undefined || sk.year === null ? '' : String(sk.year).trim();
+    const url = sk.url === undefined || sk.url === null ? '' : String(sk.url).trim();
+    if (year || url) out.push({ year: year, url: url });
+  }
+  return out;
+}
+
+function histSkLabel_(sk) {
+  const parts = [];
+  if (sk.year) parts.push('SK ' + sk.year);
+  if (sk.url) parts.push(sk.url);
+  return parts.length ? parts.join(' - ') : '(kosong)';
+}
+
+function histSkChanges_(oldRaw, newRaw) {
+  const oldList = histSkList_(oldRaw);
+  const newList = histSkList_(newRaw);
+  if (JSON.stringify(oldList) === JSON.stringify(newList)) return [];
+
+  const oldLeft = oldList.slice();
+  const newLeft = newList.slice();
+  const lines = [];
+  let i;
+  let j;
+
+  // 1) Entri yang persis sama tidak dianggap berubah.
+  for (i = newLeft.length - 1; i >= 0; i--) {
+    for (j = 0; j < oldLeft.length; j++) {
+      if (oldLeft[j].year === newLeft[i].year && oldLeft[j].url === newLeft[i].url) {
+        oldLeft.splice(j, 1);
+        newLeft.splice(i, 1);
+        break;
+      }
+    }
+  }
+  // 2) Tahun sama tetapi tautan berubah.
+  for (i = newLeft.length - 1; i >= 0; i--) {
+    for (j = 0; j < oldLeft.length; j++) {
+      if (newLeft[i].year && oldLeft[j].year === newLeft[i].year) {
+        lines.push(
+          'SK ' + newLeft[i].year + ': tautan ' +
+          (oldLeft[j].url || '(kosong)') + ' → ' + (newLeft[i].url || '(kosong)')
+        );
+        oldLeft.splice(j, 1);
+        newLeft.splice(i, 1);
+        break;
+      }
+    }
+  }
+  // 3) Sisanya: SK dihapus / ditambahkan.
+  for (i = 0; i < oldLeft.length; i++) {
+    lines.push('SK dihapus: ' + histSkLabel_(oldLeft[i]));
+  }
+  for (i = 0; i < newLeft.length; i++) {
+    lines.push('SK ditambahkan: ' + histSkLabel_(newLeft[i]));
+  }
+  if (lines.length === 0) {
+    lines.push('Daftar SK diubah: ' + JSON.stringify(oldList) + ' → ' + JSON.stringify(newList));
+  }
+  return lines;
+}
+
+/**
+ * Susun daftar perubahan detail untuk satu kali simpan edit.
+ * Setiap baris berformat "Nama kolom: nilai lama → nilai baru".
+ */
+function buildUpdateHistoryLines_(existingRow, record, newPercentage) {
+  const lines = [];
+
+  if (record.JUDUL !== undefined && !histSameText_(existingRow[1], record.JUDUL)) {
+    lines.push('Judul: ' + histText_(existingRow[1]) + ' → ' + histText_(record.JUDUL));
+  }
+  if (record.JENIS_BAHAN_AJAR !== undefined && !histSameText_(existingRow[3], record.JENIS_BAHAN_AJAR)) {
+    lines.push('Jenis bahan ajar: ' + histText_(existingRow[3]) + ' → ' + histText_(record.JENIS_BAHAN_AJAR));
+  }
+  if (record.PRODI !== undefined && !histSameText_(existingRow[10], record.PRODI)) {
+    lines.push('Prodi: ' + histText_(existingRow[10]) + ' → ' + histText_(record.PRODI));
+  }
+  if (record.SIMILARITY !== undefined && histNumber_(existingRow[2]) !== histNumber_(record.SIMILARITY)) {
+    lines.push('Similarity: ' + histPercent_(existingRow[2]) + ' → ' + histPercent_(record.SIMILARITY));
+  }
+  if (record.PROGRESS_PENULISAN !== undefined && !histSameText_(existingRow[4], record.PROGRESS_PENULISAN)) {
+    lines.push('Progress penulisan: ' + histText_(existingRow[4]) + ' → ' + histText_(record.PROGRESS_PENULISAN));
+  }
+  if (record.ND_KE_KEU !== undefined && !histSameText_(existingRow[5], record.ND_KE_KEU)) {
+    lines.push('ND ke KEU: ' + histText_(existingRow[5]) + ' → ' + histText_(record.ND_KE_KEU));
+  }
+  if (histNumber_(existingRow[7]) !== histNumber_(newPercentage)) {
+    lines.push('Persentase penyelesaian: ' + histPercent_(existingRow[7]) + ' → ' + histPercent_(newPercentage));
+  }
+  if (record.SUDAH_TERBIT !== undefined && !histSameText_(existingRow[6], record.SUDAH_TERBIT)) {
+    lines.push('Sudah terbit: ' + histText_(existingRow[6]) + ' → ' + histText_(record.SUDAH_TERBIT));
+  }
+  if (record.TOTAL_HONOR !== undefined && histNumber_(existingRow[9]) !== histNumber_(record.TOTAL_HONOR)) {
+    lines.push('Total honor: ' + histRupiah_(existingRow[9]) + ' → ' + histRupiah_(record.TOTAL_HONOR));
+  }
+  if (record.TIM_EKSTERNAL_BPPK !== undefined && !histSameText_(existingRow[8], record.TIM_EKSTERNAL_BPPK)) {
+    lines.push('Tim eksternal BPPK: ' + histText_(existingRow[8]) + ' → ' + histText_(record.TIM_EKSTERNAL_BPPK));
+  }
+  if (record.TIM_PENYUSUN !== undefined && !histSameText_(existingRow[14], record.TIM_PENYUSUN)) {
+    lines.push('Tim penyusun: ' + histText_(existingRow[14]) + ' → ' + histText_(record.TIM_PENYUSUN));
+  }
+  if (record.DAFTAR_SK !== undefined) {
+    const skLines = histSkChanges_(existingRow[11], record.DAFTAR_SK);
+    for (let s = 0; s < skLines.length; s++) lines.push(skLines[s]);
+  }
+  if (record.CATATAN !== undefined && !histSameText_(existingRow[13], record.CATATAN)) {
+    lines.push('Catatan: ' + histText_(existingRow[13]) + ' → ' + histText_(record.CATATAN));
+  }
+
+  return lines;
+}
+
+/**
+ * Update existing record
+ */
+function updateData(id, record) {
+  const sheet = getSheet();
+  const rowIndex = findRowById(sheet, id);
+  
+  if (rowIndex === -1) {
+    return { success: false, error: 'Record not found' };
+  }
+  
+  const now = new Date().toISOString();
+  const existingRow = sheet.getRange(rowIndex, 1, 1, HEADERS.length).getValues()[0];
+  const percentage = calculatePercentage(record.PROGRESS_PENULISAN, record.ND_KE_KEU);
+  
+  let history = [];
+  try {
+    history = JSON.parse(existingRow[12] || '[]');
+  } catch(e) {}
+  
+  const changeLines = buildUpdateHistoryLines_(existingRow, record, percentage);
+  history.push({
+    date: now,
+    action: 'UPDATE',
+    details: changeLines.length > 0
+      ? changeLines.join('\n')
+      : 'Data diperbarui (tidak ada kolom yang berubah)'
+  });
+
+  const updatedRow = [
+    id,
+    record.JUDUL || existingRow[1],
+    record.SIMILARITY !== undefined ? record.SIMILARITY : existingRow[2],
+    record.JENIS_BAHAN_AJAR || existingRow[3],
+    record.PROGRESS_PENULISAN || existingRow[4],
+    record.ND_KE_KEU || existingRow[5],
+    record.SUDAH_TERBIT !== undefined ? record.SUDAH_TERBIT : existingRow[6],
+    percentage,
+    record.TIM_EKSTERNAL_BPPK !== undefined ? record.TIM_EKSTERNAL_BPPK : existingRow[8],
+    record.TOTAL_HONOR !== undefined ? record.TOTAL_HONOR : existingRow[9],
+    record.PRODI || existingRow[10],
+    record.DAFTAR_SK !== undefined ? JSON.stringify(record.DAFTAR_SK) : existingRow[11],
+    JSON.stringify(history),
+    record.CATATAN !== undefined ? record.CATATAN : existingRow[13],
+    record.TIM_PENYUSUN !== undefined ? record.TIM_PENYUSUN : existingRow[14],
+    existingRow[15], // created_at stays same
+    now
+  ];
+  
+  sheet.getRange(rowIndex, 1, 1, HEADERS.length).setValues([updatedRow]);
+  
+  return { success: true, data: rowToObject(updatedRow), message: 'Data berhasil diperbarui' };
+}
+
+/**
+ * Delete record by ID & archive to "obselete" sheet
+ */
+function deleteData(id) {
+  const sheet = getSheet();
+  const rowIndex = findRowById(sheet, id);
+  
+  if (rowIndex === -1) {
+    return { success: false, error: 'Record not found' };
+  }
+  
+  // 1. Ambil data baris sebelum dihapus (hanya kolom utama)
+  const rowValues = sheet.getRange(rowIndex, 1, 1, HEADERS.length).getValues()[0];
+  
+  // 2. Dapatkan atau buat sheet "obselete"
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let obsoleteSheet = ss.getSheetByName("obselete");
+  if (!obsoleteSheet) {
+    obsoleteSheet = ss.insertSheet("obselete");
+    // Salin header dari sheet utama lalu tambahkan kolom DELETED_AT
+    const headers = sheet.getRange(1, 1, 1, HEADERS.length).getValues()[0];
+    headers.push(DELETED_AT_HEADER);
+    obsoleteSheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    obsoleteSheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+    obsoleteSheet.setFrozenRows(1);
+  }
+  
+  // 3. Pastikan sheet arsip (termasuk arsip lama) punya kolom DELETED_AT
+  const deletedAtCol = ensureDeletedAtColumn(obsoleteSheet);
+  
+  // 4. Masukkan data ke sheet "obselete" beserta tanggal penghapusan
+  const archiveRow = rowValues.slice(0, HEADERS.length);
+  while (archiveRow.length < deletedAtCol - 1) archiveRow.push('');
+  archiveRow[deletedAtCol - 1] = new Date().toISOString();
+  obsoleteSheet.appendRow(archiveRow);
+  
+  // 5. Hapus data dari sheet utama
+  sheet.deleteRow(rowIndex);
+  
+  return { success: true, message: 'Data berhasil dihapus dan diarsipkan ke sheet obselete' };
+}
+
+/**
+ * Pastikan sheet arsip memiliki kolom header DELETED_AT di ujung kanan.
+ * Mengembalikan nomor kolom (1-based) posisi DELETED_AT.
+ */
+function ensureDeletedAtColumn(sheet) {
+  const headerWidth = Math.max(sheet.getLastColumn(), HEADERS.length);
+  const headers = sheet.getRange(1, 1, 1, headerWidth).getValues()[0];
+  
+  for (let i = 0; i < headers.length; i++) {
+    if (String(headers[i]).trim() === DELETED_AT_HEADER) {
+      return i + 1;
+    }
+  }
+  
+  let lastHeaderCol = 0;
+  for (let i = 0; i < headers.length; i++) {
+    if (String(headers[i]).trim() !== '') lastHeaderCol = i + 1;
+  }
+  const targetCol = Math.max(lastHeaderCol, HEADERS.length) + 1;
+  sheet.getRange(1, targetCol).setValue(DELETED_AT_HEADER).setFontWeight('bold');
+  return targetCol;
+}
+
+/**
+ * Find row index by ID (1-based)
+ */
+function findRowById(sheet, id) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return -1;
+  
+  const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+  
+  for (let i = 0; i < ids.length; i++) {
+    if (ids[i][0] === id) {
+      return i + 2; // +2 because array is 0-based and sheet has header
+    }
+  }
+  
+  return -1;
+}
+
+/**
+ * Calculate percentage based on progress and ND status
+ */
+function calculatePercentage(progressPenulisan, ndKeKeu) {
+  let pct = 0;
+  
+  if (progressPenulisan && progressPenulisan.toLowerCase() === 'selesai') {
+    pct += 50;
+  }
+  
+  if (ndKeKeu && (ndKeKeu.toLowerCase() === 'kirim' || ndKeKeu.toLowerCase() === 'tanpa honor')) {
+    pct += 50;
+  }
+  
+  return pct;
+}
+
+/**
+ * Convert row array to object
+ */
+function rowToObject(row) {
+  const obj = {};
+  HEADERS.forEach((header, index) => {
+    obj[header] = row[index];
+  });
+  return obj;
+}
+
+/**
+ * Create CORS-enabled JSON response
+ */
+function createJsonResponse(data) {
+  return ContentService
+    .createTextOutput(JSON.stringify(data))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+/**
+ * Test function - run this to initialize the sheet
+ */
+function initializeSheet() {
+  getSheet();
+  getChecklistSheet();
+  getHonorSheet();
+  getReferenceSheet();
+  Logger.log('Sheet initialized successfully!');
+}
+
+/**
+ * Read all data from "obselete" sheet.
+ * Header sheet dibaca apa adanya, sehingga kolom DELETED_AT (bila ada) ikut terkirim.
+ */
+function readObsoleteData() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName("obselete");
+  
+  if (!sheet) {
+    return { success: true, data: [] };
+  }
+  
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return { success: true, data: [] };
+  
+  const lastCol = sheet.getLastColumn();
+  const values = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
+  const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  
+  const data = [];
+  for (let i = 0; i < values.length; i++) {
+    const row = values[i];
+    const record = {};
+    for (let j = 0; j < headers.length; j++) {
+      record[headers[j]] = row[j];
+    }
+    data.push(record);
+  }
+  
+  return { success: true, data: data };
+}
+
+/**
+ * Restore obsolete record by ID to main sheet
+ */
+function restoreData(id) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const mainSheet = getSheet();
+  const obsoleteSheet = ss.getSheetByName("obselete");
+  
+  if (!obsoleteSheet) {
+    return { success: false, error: 'Obsolete sheet not found' };
+  }
+  
+  const rowIndex = findRowById(obsoleteSheet, id);
+  if (rowIndex === -1) {
+    return { success: false, error: 'Record not found in obsolete sheet' };
+  }
+  
+  // Tolak pemulihan bila ID sudah ada di sheet utama (mencegah data ganda)
+  if (findRowById(mainSheet, id) !== -1) {
+    return {
+      success: false,
+      error: 'Data dengan ID yang sama sudah ada di database utama. Pemulihan dibatalkan agar tidak membuat data ganda.'
+    };
+  }
+  
+  // 1. Ambil data dari sheet obsolete; hanya HEADERS.length kolom utama
+  //    (kolom tambahan seperti DELETED_AT tidak ikut dipulihkan)
+  const lastCol = obsoleteSheet.getLastColumn();
+  const rowValues = obsoleteSheet.getRange(rowIndex, 1, 1, lastCol).getValues()[0];
+  const mainRow = rowValues.slice(0, HEADERS.length);
+  while (mainRow.length < HEADERS.length) mainRow.push('');
+  
+  // 2. Masukkan kembali ke sheet utama
+  mainSheet.appendRow(mainRow);
+  
+  // 3. Hapus dari sheet obsolete
+  obsoleteSheet.deleteRow(rowIndex);
+  
+  return { success: true, message: 'Data berhasil dipulihkan ke database utama' };
+}
+
+/* ==========================================================================
+ * MENU ADMINISTRASI - DAFTAR CHECKLIST KELENGKAPAN
+ * ========================================================================== */
+
+/**
+ * Ambil sheet "Checklist"; buat otomatis dengan header bila belum ada.
+ */
+function getChecklistSheet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(CHECKLIST_SHEET_NAME);
+
+  if (!sheet) {
+    sheet = ss.insertSheet(CHECKLIST_SHEET_NAME);
+    sheet.getRange(1, 1, 1, CHECKLIST_HEADERS.length).setValues([CHECKLIST_HEADERS]);
+    sheet.getRange(1, 1, 1, CHECKLIST_HEADERS.length).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+  }
+
+  return sheet;
+}
+
+/**
+ * Convert baris checklist menjadi object sesuai CHECKLIST_HEADERS.
+ */
+function checklistRowToObject(row) {
+  const obj = {};
+  CHECKLIST_HEADERS.forEach(function(header, index) {
+    obj[header] = row[index];
+  });
+  return obj;
+}
+
+/**
+ * Nilai teks checklist: selalu kembalikan string (termasuk '').
+ */
+function checklistText(value) {
+  if (value === null || value === undefined) return '';
+  return String(value);
+}
+
+/**
+ * Baca semua checklist. Baris berisi data tetapi belum punya ID akan dirapikan
+ * (ID & timestamp diisi) seperti readAllData.
+ */
+function readChecklistsData() {
+  const sheet = getChecklistSheet();
+  const lastRow = sheet.getLastRow();
+
+  if (lastRow <= 1) {
+    return { success: true, data: [] };
+  }
+
+  const dataRange = sheet.getRange(2, 1, lastRow - 1, CHECKLIST_HEADERS.length);
+  const values = dataRange.getValues();
+
+  let needsUpdate = false;
+  const now = new Date().toISOString();
+
+  for (let i = 0; i < values.length; i++) {
+    if (values[i].join('').trim() !== '' && !values[i][0]) {
+      values[i][0] = Utilities.getUuid();
+      if (!values[i][9]) values[i][9] = now;   // CREATED_AT
+      if (!values[i][10]) values[i][10] = now; // UPDATED_AT
+      needsUpdate = true;
+    }
+  }
+
+  if (needsUpdate) {
+    dataRange.setValues(values);
+  }
+
+  const data = values
+    .filter(function(row) { return row[0] !== ''; })
+    .map(function(row) { return checklistRowToObject(row); });
+
+  return { success: true, data: data };
+}
+
+/**
+ * Cari baris checklist berdasarkan ID_BAHAN_AJAR (kolom ke-2).
+ * Mengembalikan nomor baris (1-based) atau -1.
+ */
+function findChecklistRowByRecordId(sheet, recordId) {
+  if (!recordId) return -1;
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return -1;
+
+  const ids = sheet.getRange(2, 2, lastRow - 1, 1).getValues();
+  for (let i = 0; i < ids.length; i++) {
+    if (String(ids[i][0]) === String(recordId)) {
+      return i + 2;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Buat checklist baru. Satu bahan ajar hanya boleh punya satu checklist.
+ */
+function createChecklist(record) {
+  const sheet = getChecklistSheet();
+  const recordId = checklistText(record && record.ID_BAHAN_AJAR);
+
+  if (recordId) {
+    const existingRow = findChecklistRowByRecordId(sheet, recordId);
+    if (existingRow !== -1) {
+      return {
+        success: false,
+        error: 'Checklist untuk bahan ajar ini sudah ada. Buka checklist yang ada untuk mengubahnya.'
+      };
+    }
+  }
+
+  const id = Utilities.getUuid();
+  const now = new Date().toISOString();
+  const items = record && record.ITEMS !== undefined ? record.ITEMS : {};
+
+  const row = [
+    id,
+    recordId,
+    checklistText(record && record.MATA_KULIAH),
+    checklistText(record && record.JUDUL),
+    checklistNamesJson(record && record.NAMA_PENULIS),
+    checklistNamesJson(record && record.REVIEWER_KEILMUAN),
+    checklistNamesJson(record && record.EDITOR),
+    checklistNamesJson(record && record.EDITOR_TATA_LETAK),
+    JSON.stringify(items),
+    now,
+    now
+  ];
+
+  sheet.appendRow(row);
+
+  return { success: true, data: checklistRowToObject(row), message: 'Checklist berhasil dibuat' };
+}
+
+/**
+ * Perbarui checklist berdasarkan ID. Field yang tidak dikirim memakai nilai lama,
+ * sedangkan string kosong yang dikirim tetap disimpan (bisa mengosongkan isian).
+ */
+function updateChecklist(id, record) {
+  const sheet = getChecklistSheet();
+  const rowIndex = findRowById(sheet, id);
+
+  if (rowIndex === -1) {
+    return { success: false, error: 'Record not found' };
+  }
+
+  const existingRow = sheet.getRange(rowIndex, 1, 1, CHECKLIST_HEADERS.length).getValues()[0];
+  const now = new Date().toISOString();
+  const incoming = record || {};
+
+  function pick(field, index) {
+    return incoming[field] !== undefined ? checklistText(incoming[field]) : existingRow[index];
+  }
+
+  function pickNames(field, index) {
+    return incoming[field] !== undefined ? checklistNamesJson(incoming[field]) : existingRow[index];
+  }
+
+  const updatedRow = [
+    id,
+    pick('ID_BAHAN_AJAR', 1),
+    pick('MATA_KULIAH', 2),
+    pick('JUDUL', 3),
+    pickNames('NAMA_PENULIS', 4),
+    pickNames('REVIEWER_KEILMUAN', 5),
+    pickNames('EDITOR', 6),
+    pickNames('EDITOR_TATA_LETAK', 7),
+    incoming.ITEMS !== undefined ? JSON.stringify(incoming.ITEMS) : existingRow[8],
+    existingRow[9] || now, // CREATED_AT tetap
+    now
+  ];
+
+  sheet.getRange(rowIndex, 1, 1, CHECKLIST_HEADERS.length).setValues([updatedRow]);
+
+  return { success: true, data: checklistRowToObject(updatedRow), message: 'Checklist berhasil diperbarui' };
+}
+
+/**
+ * Hapus checklist berdasarkan ID (hapus baris dari sheet Checklist).
+ */
+function deleteChecklist(id) {
+  const sheet = getChecklistSheet();
+  const rowIndex = findRowById(sheet, id);
+
+  if (rowIndex === -1) {
+    return { success: false, error: 'Record not found' };
+  }
+
+  sheet.deleteRow(rowIndex);
+  return { success: true, message: 'Checklist berhasil dihapus' };
+}
+
+/**
+ * Serialisasi daftar nama untuk kolom checklist: selalu JSON array string.
+ * Menerima array (payload aplikasi) atau teks lama (fallback).
+ */
+function checklistNamesJson(value) {
+  if (Array.isArray(value)) {
+    const names = [];
+    for (let i = 0; i < value.length; i++) {
+      const name = checklistText(value[i]).replace(/\s+/g, ' ').trim();
+      if (name) names.push(name);
+    }
+    return JSON.stringify(names);
+  }
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (!text) return '[]';
+    if (text.charAt(0) === '[') {
+      try {
+        const parsed = JSON.parse(text);
+        if (Array.isArray(parsed)) return checklistNamesJson(parsed);
+      } catch (e) {}
+    }
+    return JSON.stringify([text]);
+  }
+  return '[]';
+}
+
+/* ==========================================================================
+ * MENU ADMINISTRASI - DAFTAR HONOR & REFERENSI HONOR
+ * ========================================================================== */
+
+/**
+ * Ambil sheet "Honor"; buat otomatis dengan header bila belum ada.
+ * Kolom TANGGAL (D) dipaksa berformat teks '@' agar Google Sheets tidak
+ * mengubah tanggal ISO "YYYY-MM-DD" menjadi objek Date.
+ */
+function getHonorSheet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(HONOR_SHEET_NAME);
+
+  if (!sheet) {
+    sheet = ss.insertSheet(HONOR_SHEET_NAME);
+    sheet.getRange(1, 1, 1, HONOR_HEADERS.length).setValues([HONOR_HEADERS]);
+    sheet.getRange(1, 1, 1, HONOR_HEADERS.length).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+  }
+
+  sheet.getRange('D:D').setNumberFormat('@');
+
+  return sheet;
+}
+
+/**
+ * Convert baris honor menjadi object sesuai HONOR_HEADERS.
+ * Nilai Date (bila ada data lama) pada TANGGAL dinormalkan ke "YYYY-MM-DD".
+ */
+function honorRowToObject(row) {
+  const obj = {};
+  HONOR_HEADERS.forEach(function(header, index) {
+    const value = row[index];
+    if (header === 'TANGGAL' && value instanceof Date) {
+      obj[header] = Utilities.formatDate(value, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+    } else {
+      obj[header] = value;
+    }
+  });
+  return obj;
+}
+
+/**
+ * Baca semua daftar honor. Baris berisi data tetapi belum punya ID/timestamp
+ * akan dirapikan seperti readAllData & readChecklistsData.
+ */
+function readHonorsData() {
+  const sheet = getHonorSheet();
+  const lastRow = sheet.getLastRow();
+
+  if (lastRow <= 1) {
+    return { success: true, data: [] };
+  }
+
+  const dataRange = sheet.getRange(2, 1, lastRow - 1, HONOR_HEADERS.length);
+  const values = dataRange.getValues();
+
+  let needsUpdate = false;
+  const now = new Date().toISOString();
+
+  for (let i = 0; i < values.length; i++) {
+    if (values[i].join('').trim() !== '' && !values[i][0]) {
+      values[i][0] = Utilities.getUuid();
+      if (!values[i][6]) values[i][6] = now; // CREATED_AT
+      if (!values[i][7]) values[i][7] = now; // UPDATED_AT
+      needsUpdate = true;
+    }
+  }
+
+  if (needsUpdate) {
+    dataRange.setValues(values);
+  }
+
+  const data = values
+    .filter(function(row) { return row[0] !== ''; })
+    .map(function(row) { return honorRowToObject(row); });
+
+  return { success: true, data: data };
+}
+
+/**
+ * Buat daftar honor baru. Satu bahan ajar boleh punya lebih dari satu
+ * dokumen daftar honor (tidak ada pengecekan duplikat ID_BAHAN_AJAR).
+ */
+function createHonor(record) {
+  const sheet = getHonorSheet();
+  const incoming = record || {};
+  const id = Utilities.getUuid();
+  const now = new Date().toISOString();
+  const rows = Array.isArray(incoming.ROWS) ? incoming.ROWS : [];
+
+  const row = [
+    id,
+    checklistText(incoming.ID_BAHAN_AJAR),
+    checklistText(incoming.JUDUL),
+    checklistText(incoming.TANGGAL),
+    checklistText(incoming.URAIAN),
+    JSON.stringify(rows),
+    now,
+    now
+  ];
+
+  sheet.appendRow(row);
+
+  return { success: true, data: honorRowToObject(row), message: 'Daftar honor berhasil dibuat' };
+}
+
+/**
+ * Perbarui daftar honor berdasarkan ID. Field yang tidak dikirim memakai
+ * nilai lama; string kosong yang dikirim tetap disimpan.
+ */
+function updateHonor(id, record) {
+  const sheet = getHonorSheet();
+  const rowIndex = findRowById(sheet, id);
+
+  if (rowIndex === -1) {
+    return { success: false, error: 'Record not found' };
+  }
+
+  const existingRow = sheet.getRange(rowIndex, 1, 1, HONOR_HEADERS.length).getValues()[0];
+  const now = new Date().toISOString();
+  const incoming = record || {};
+
+  function pick(field, index) {
+    return incoming[field] !== undefined
+      ? checklistText(incoming[field])
+      : checklistText(existingRow[index]);
+  }
+
+  const rows = incoming.ROWS !== undefined
+    ? (Array.isArray(incoming.ROWS) ? incoming.ROWS : [])
+    : null;
+
+  const updatedRow = [
+    id,
+    pick('ID_BAHAN_AJAR', 1),
+    pick('JUDUL', 2),
+    pick('TANGGAL', 3),
+    pick('URAIAN', 4),
+    rows !== null ? JSON.stringify(rows) : checklistText(existingRow[5]),
+    checklistText(existingRow[6]) || now, // CREATED_AT tetap
+    now
+  ];
+
+  sheet.getRange(rowIndex, 1, 1, HONOR_HEADERS.length).setValues([updatedRow]);
+
+  return { success: true, data: honorRowToObject(updatedRow), message: 'Daftar honor berhasil diperbarui' };
+}
+
+/**
+ * Hapus daftar honor berdasarkan ID (hapus baris dari sheet Honor).
+ */
+function deleteHonor(id) {
+  const sheet = getHonorSheet();
+  const rowIndex = findRowById(sheet, id);
+
+  if (rowIndex === -1) {
+    return { success: false, error: 'Record not found' };
+  }
+
+  sheet.deleteRow(rowIndex);
+  return { success: true, message: 'Daftar honor berhasil dihapus' };
+}
+
+/**
+ * Ambil sheet "Referensi"; buat otomatis dengan header bila belum ada.
+ * Kolom KUNCI & NILAI diformat teks agar JSON tidak diubah Google Sheets.
+ */
+function getReferenceSheet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(REFERENCE_SHEET_NAME);
+
+  if (!sheet) {
+    sheet = ss.insertSheet(REFERENCE_SHEET_NAME);
+    sheet.getRange(1, 1, 1, REFERENCE_HEADERS.length).setValues([REFERENCE_HEADERS]);
+    sheet.getRange(1, 1, 1, REFERENCE_HEADERS.length).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+  }
+
+  sheet.getRange('A:B').setNumberFormat('@');
+
+  return sheet;
+}
+
+/**
+ * Cari baris referensi berdasarkan KUNCI (kolom A). Mengembalikan nomor baris
+ * (1-based) atau -1 bila belum ada.
+ */
+function findReferenceRow(sheet, key) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return -1;
+
+  const keys = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+  for (let i = 0; i < keys.length; i++) {
+    if (String(keys[i][0]).trim() === key) {
+      return i + 2;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Baca referensi honor (baris KUNCI = 'HONOR'). Bila belum ada atau rusak,
+ * kembalikan objek kosong agar aplikasi memakai nilai bawaan.
+ */
+function readHonorReference() {
+  const sheet = getReferenceSheet();
+  const rowIndex = findReferenceRow(sheet, 'HONOR');
+
+  if (rowIndex === -1) {
+    return { success: true, data: {} };
+  }
+
+  const raw = sheet.getRange(rowIndex, 2).getValue();
+  if (raw === null || raw === undefined || raw === '') {
+    return { success: true, data: {} };
+  }
+
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { success: true, data: parsed };
+    }
+  } catch (e) {}
+
+  return { success: true, data: {} };
+}
+
+/**
+ * Simpan referensi honor (upsert baris KUNCI = 'HONOR').
+ */
+function saveHonorReference(record) {
+  const sheet = getReferenceSheet();
+  const incoming = record && typeof record === 'object' && !Array.isArray(record) ? record : {};
+  const json = JSON.stringify(incoming);
+  const now = new Date().toISOString();
+  const rowIndex = findReferenceRow(sheet, 'HONOR');
+
+  if (rowIndex === -1) {
+    sheet.appendRow(['HONOR', json, now]);
+  } else {
+    sheet.getRange(rowIndex, 1, 1, REFERENCE_HEADERS.length).setValues([['HONOR', json, now]]);
+  }
+
+  return { success: true, data: incoming, message: 'Referensi honor berhasil disimpan' };
+}
