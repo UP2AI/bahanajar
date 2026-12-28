@@ -8,6 +8,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  FormatListBulleted,
   LibraryBig,
   Pencil,
   Plus,
@@ -16,6 +17,7 @@ import {
   Trash2,
   UnfoldLess,
   UnfoldMore,
+  ViewTimeline,
   X,
 } from "@/components/ui/icon"
 import { EmptyState } from "@/components/ui/misc"
@@ -25,8 +27,10 @@ import { downloadCsv, recordsToCsv } from "@/lib/csv"
 import { formatPercent, formatRupiah } from "@/lib/format"
 import { displayPublished, isPublished, parseSkItems } from "@/lib/normalize"
 import { ndTone, progressTone, similarityTone } from "@/lib/status"
+import { loadRecordsView, saveRecordsView, type RecordsViewMode } from "@/lib/storage"
 import { useToast } from "@/lib/toast"
 import { useRecords } from "@/store/records-store"
+import { RecordsGantt } from "./RecordsGantt"
 import {
   JENIS_OPTIONS,
   ND_OPTIONS,
@@ -372,6 +376,7 @@ export function RecordsView({ onCreate, onOpenDetail, onEdit, onDelete }: Record
   const [sort, setSort] = React.useState<SortValue>("updated-desc")
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState<PageSizeOption>(10)
+  const [view, setView] = React.useState<RecordsViewMode>(() => loadRecordsView())
   const [expandedIds, setExpandedIds] = React.useState<ReadonlySet<string>>(() => new Set())
   const [menuOpen, setMenuOpen] = React.useState(false)
   const menuRef = React.useRef<HTMLDivElement | null>(null)
@@ -490,6 +495,13 @@ export function RecordsView({ onCreate, onOpenDetail, onEdit, onDelete }: Record
     }
   }, [menuOpen])
 
+  /** Ganti tampilan (Daftar ↔ Gantt) dan simpan pilihan di perangkat ini. */
+  function changeView(mode: RecordsViewMode) {
+    setMenuOpen(false)
+    setView(mode)
+    saveRecordsView(mode)
+  }
+
   function resetFilters() {
     setQuery("")
     setJenis("")
@@ -550,6 +562,42 @@ export function RecordsView({ onCreate, onOpenDetail, onEdit, onDelete }: Record
           Monitoring Bahan Ajar
         </h1>
         <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label="Pilih tampilan bahan ajar"
+            className="inline-flex h-9 items-center rounded-lg border border-line bg-surface p-0.5"
+          >
+            <button
+              type="button"
+              onClick={() => changeView("list")}
+              aria-pressed={view === "list"}
+              title="Tampilan daftar: tabel di layar lebar dan kartu di layar kecil"
+              className={cn(
+                "inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-semibold transition-colors",
+                view === "list"
+                  ? "bg-primary-soft text-primary"
+                  : "text-muted hover:bg-surface-2 hover:text-ink",
+              )}
+            >
+              <FormatListBulleted className="size-4" aria-hidden="true" />
+              Daftar
+            </button>
+            <button
+              type="button"
+              onClick={() => changeView("gantt")}
+              aria-pressed={view === "gantt"}
+              title="Tampilan Gantt chart: rentang tahun riwayat & SK tiap bahan ajar"
+              className={cn(
+                "inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-semibold transition-colors",
+                view === "gantt"
+                  ? "bg-primary-soft text-primary"
+                  : "text-muted hover:bg-surface-2 hover:text-ink",
+              )}
+            >
+              <ViewTimeline className="size-4" aria-hidden="true" />
+              Gantt
+            </button>
+          </div>
           <button
             type="button"
             onClick={() => void handleRefresh()}
@@ -714,47 +762,49 @@ export function RecordsView({ onCreate, onOpenDetail, onEdit, onDelete }: Record
                 </Select>
               </div>
 
-              <div className="relative w-full sm:ml-auto sm:w-auto">
-                <button
-                  ref={menuButtonRef}
-                  type="button"
-                  onClick={() => setMenuOpen((open) => !open)}
-                  aria-haspopup="menu"
-                  aria-expanded={menuOpen}
-                  className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-xs font-medium text-ink transition-colors hover:bg-surface-2 sm:w-auto sm:justify-start"
-                >
-                  <UnfoldMore className="size-4 text-muted" aria-hidden="true" />
-                  <span>Detail</span>
-                  <ChevronDown className="size-4 text-muted" aria-hidden="true" />
-                </button>
-                {menuOpen && (
-                  <div
-                    ref={menuRef}
-                    role="menu"
-                    aria-label="Aksi detail"
-                    className="absolute inset-x-0 z-20 mt-1 flex flex-col rounded-lg border border-line bg-surface py-1 shadow-card sm:right-0 sm:left-auto sm:w-52"
+              {view === "list" && (
+                <div className="relative w-full sm:ml-auto sm:w-auto">
+                  <button
+                    ref={menuButtonRef}
+                    type="button"
+                    onClick={() => setMenuOpen((open) => !open)}
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                    className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-xs font-medium text-ink transition-colors hover:bg-surface-2 sm:w-auto sm:justify-start"
                   >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={expandPageRows}
-                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-ink transition-colors hover:bg-surface-2"
+                    <UnfoldMore className="size-4 text-muted" aria-hidden="true" />
+                    <span>Detail</span>
+                    <ChevronDown className="size-4 text-muted" aria-hidden="true" />
+                  </button>
+                  {menuOpen && (
+                    <div
+                      ref={menuRef}
+                      role="menu"
+                      aria-label="Aksi detail"
+                      className="absolute inset-x-0 z-20 mt-1 flex flex-col rounded-lg border border-line bg-surface py-1 shadow-card sm:right-0 sm:left-auto sm:w-52"
                     >
-                      <UnfoldMore className="size-4 text-muted" aria-hidden="true" />
-                      Buka semua detail
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={collapsePageRows}
-                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-ink transition-colors hover:bg-surface-2"
-                    >
-                      <UnfoldLess className="size-4 text-muted" aria-hidden="true" />
-                      Tutup semua detail
-                    </button>
-                  </div>
-                )}
-              </div>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={expandPageRows}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-ink transition-colors hover:bg-surface-2"
+                      >
+                        <UnfoldMore className="size-4 text-muted" aria-hidden="true" />
+                        Buka semua detail
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={collapsePageRows}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-ink transition-colors hover:bg-surface-2"
+                      >
+                        <UnfoldLess className="size-4 text-muted" aria-hidden="true" />
+                        Tutup semua detail
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -764,7 +814,9 @@ export function RecordsView({ onCreate, onOpenDetail, onEdit, onDelete }: Record
                 onChange={(event) => setProdi(event.target.value)}
                 wrapperClassName={cn(
                   COMPACT_SELECT_CLASS,
-                  "w-full min-[400px]:w-[calc(50%-0.25rem)] sm:w-[120px]",
+                  view === "gantt"
+                    ? "w-full sm:w-[120px]"
+                    : "w-full min-[400px]:w-[calc(50%-0.25rem)] sm:w-[120px]",
                 )}
               >
                 <option value="">Semua prodi</option>
@@ -774,21 +826,23 @@ export function RecordsView({ onCreate, onOpenDetail, onEdit, onDelete }: Record
                   </option>
                 ))}
               </Select>
-              <Select
-                aria-label="Urutkan data"
-                value={sort}
-                onChange={(event) => setSort(event.target.value as SortValue)}
-                wrapperClassName={cn(
-                  COMPACT_SELECT_CLASS,
-                  "w-full min-[400px]:w-[calc(50%-0.25rem)] sm:w-[156px]",
-                )}
-              >
-                {SORT_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </Select>
+              {view === "list" && (
+                <Select
+                  aria-label="Urutkan data"
+                  value={sort}
+                  onChange={(event) => setSort(event.target.value as SortValue)}
+                  wrapperClassName={cn(
+                    COMPACT_SELECT_CLASS,
+                    "w-full min-[400px]:w-[calc(50%-0.25rem)] sm:w-[156px]",
+                  )}
+                >
+                  {SORT_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </Select>
+              )}
               {hasActiveFilters && (
                 <div className="flex w-full flex-wrap items-center justify-between gap-2 text-xs text-muted sm:ml-auto sm:w-auto">
                   <span className="tabular">
@@ -823,6 +877,8 @@ export function RecordsView({ onCreate, onOpenDetail, onEdit, onDelete }: Record
                 </Button>
               }
             />
+          ) : view === "gantt" ? (
+            <RecordsGantt records={filtered} onOpenDetail={onOpenDetail} />
           ) : (
             <>
               {/* Tabel untuk layar lebar */}

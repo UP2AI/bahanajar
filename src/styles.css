@@ -21,6 +21,8 @@
   --color-brass-soft: var(--c-brass-soft);
   --color-ok: var(--c-ok);
   --color-ok-soft: var(--c-ok-soft);
+  --color-done: var(--c-done);
+  --color-done-soft: var(--c-done-soft);
   --color-warn: var(--c-warn);
   --color-warn-soft: var(--c-warn-soft);
   --color-danger: var(--c-danger);
@@ -42,7 +44,8 @@
 
 /*
  * Palet biru (senada ilustrasi halaman masuk): primer #0b5cd6, kartu putih.
- * Warna status sukses (ok) juga biru azure agar tidak ada aksen hijau tersisa di UI.
+ * Warna status sukses (ok) juga biru azure; satu-satunya aksen hijau adalah token
+ * "done" untuk batang Gantt bahan ajar yang sudah Selesai agar mudah dibedakan.
  */
 :root {
   color-scheme: light;
@@ -63,6 +66,8 @@
   --c-brass-soft: #ffeeda;
   --c-ok: #0a66b4;
   --c-ok-soft: #dff1ff;
+  --c-done: #075e3a;
+  --c-done-soft: #b7e5c9;
   --c-warn: #8a4b08;
   --c-warn-soft: #fdeed9;
   --c-danger: #a3271f;
@@ -104,6 +109,8 @@
   --c-brass-soft: #352a19;
   --c-ok: #62b8f5;
   --c-ok-soft: #102a42;
+  --c-done: #7ad3a4;
+  --c-done-soft: #123326;
   --c-warn: #efb777;
   --c-warn-soft: #372a18;
   --c-danger: #ffb4ab;
@@ -365,6 +372,20 @@
   }
   to {
     background-position: -200% 0;
+  }
+}
+
+/* Gantt chart bahan ajar: kolom judul tetap (sticky) dan kolom tahun minimum agar bisa digulir. */
+.gantt-table {
+  --gantt-left: 152px;
+  --gantt-col: 96px;
+  min-width: calc(var(--gantt-left) + var(--gantt-years, 1) * var(--gantt-col));
+}
+
+@media (min-width: 640px) {
+  .gantt-table {
+    --gantt-left: 272px;
+    --gantt-col: 112px;
   }
 }
 

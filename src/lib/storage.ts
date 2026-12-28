@@ -6,6 +6,7 @@ const KEYS = {
   rememberedKey: "ba.remembered_key",
   theme: "ba.theme",
   syncInterval: "ba.sync_interval",
+  recordsView: "ba.records_view",
 } as const
 
 function safeGet(storage: "local" | "session", key: string): string | null {
@@ -91,6 +92,17 @@ export function saveTheme(theme: ThemePreference): void {
 
 /** Interval sinkron otomatis dalam menit: 0 = manual, 5, atau 15. */
 export type SyncIntervalMinutes = 0 | 5 | 15
+
+/** Opsi tampilan halaman Bahan Ajar: daftar (tabel/kartu) atau Gantt chart riwayat. */
+export type RecordsViewMode = "list" | "gantt"
+
+export function loadRecordsView(): RecordsViewMode {
+  return safeGet("local", KEYS.recordsView) === "gantt" ? "gantt" : "list"
+}
+
+export function saveRecordsView(mode: RecordsViewMode): void {
+  safeSet("local", KEYS.recordsView, mode)
+}
 
 export const SYNC_INTERVAL_OPTIONS: readonly SyncIntervalMinutes[] = [0, 5, 15]
 

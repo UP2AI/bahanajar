@@ -185,12 +185,13 @@ export function RecordForm({
   const progressDone = form.progress.toLowerCase() === "selesai"
   const ndDone = ["kirim", "tanpa honor"].includes(form.nd.toLowerCase())
   const previewPct = completionOf(form.progress, form.nd)
+  const prodiRequired = mode === "create"
 
   function validate(): { errors: Record<string, string>; sk: SkItem[] } {
     const next: Record<string, string> = {}
     if (!form.judul.trim()) next.judul = "Judul bahan ajar wajib diisi."
     if (!form.jenis.trim()) next.jenis = "Pilih jenis bahan ajar."
-    if (!form.prodi.trim()) next.prodi = "Pilih prodi."
+    if (prodiRequired && !form.prodi.trim()) next.prodi = "Pilih prodi."
     if (!form.progress.trim()) next.progress = "Pilih status penulisan."
     if (!form.nd.trim()) next.nd = "Pilih status ND ke KEU."
 
@@ -349,16 +350,28 @@ export function RecordForm({
                 </Select>
               </Field>
 
-              <Field label="Prodi" htmlFor="rf-prodi" required error={prodiError}>
+              <Field
+                label="Prodi"
+                htmlFor="rf-prodi"
+                required={prodiRequired}
+                error={prodiError}
+                hint={
+                  prodiRequired
+                    ? undefined
+                    : "Opsional saat mengedit. Pilih Tanpa prodi bila belum ditentukan."
+                }
+              >
                 <Select
                   id="rf-prodi"
                   value={form.prodi}
                   onChange={(event) => setField("prodi", event.target.value)}
                   invalid={Boolean(prodiError)}
-                  aria-describedby={prodiError ? "rf-prodi-error" : undefined}
+                  aria-describedby={
+                    prodiError ? "rf-prodi-error" : prodiRequired ? undefined : "rf-prodi-hint"
+                  }
                 >
-                  <option value="" disabled>
-                    Pilih prodi...
+                  <option value="" disabled={prodiRequired}>
+                    {prodiRequired ? "Pilih prodi..." : "Tanpa prodi"}
                   </option>
                   {withCurrent(PRODI_OPTIONS, form.prodi).map((option) => (
                     <option key={option} value={option}>
